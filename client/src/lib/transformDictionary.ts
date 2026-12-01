@@ -1,34 +1,128 @@
 // ─── 욕설 감지 패턴 ───────────────────────────────────────────
 // '시바'는 "시바견"처럼 무관한 단어에도 우연히 걸릴 수 있지만,
 // 이 앱은 걸려도 그냥 순화 문장으로 바뀌는 것뿐이라 과탐지 쪽을 택함.
-const CURSE_PATTERNS = [
-  /씨발|시발|씨바|씨빨|시바|싯바|ㅅㅂ|ㅅ발|ㅆㅂ/gi,
-  /씹새끼|씹놈|씹년|ㅆ새끼/gi,
-  /씹(?=같|할|어|고|는|은|지)/gi,
-  /개새끼|개색기|개놈|개년|ㄱㅅㄲ|ㄳㄲ/gi,
-  /새끼|ㅅㄲ/gi,
-  /병신|빙신|ㅂㅅ/gi,
-  /지랄|ㅈㄹ/gi,
-  /ㅈ같|ㄱ같/gi,
-  /개같|개소리|헛소리/gi,
-  /존나|존내|ㅈㄴ|겁나/gi,
-  /미친년|미친놈|미친새끼/gi,
-  /미쳤|미치겠|ㅁㅊ/gi,
-  /드럽|더럽|ㄷㄹ/gi,
-  /뒤져|뒤지/gi,
-  /죽어|죽이/gi,
-  /때려치|그만두|퇴사/gi,
-  /멍청이|멍청|바보|천치|얼간이|돌대가리|찐따|등신/gi,
-  /\bf+u+c+k+/gi,
-  /\bs+h+i+t+/gi,
-  /\bb+i+t+c+h+/gi,
-  /\bbastard\b|\basshole\b|\bmother\s*f/gi,
-  /\bwtf\b|\bstfu\b|\bgtfo\b|\bffs\b/gi,
-  /\bdamn\b|\bcrap\b|\bidiot\b|\bmoron\b/gi,
+//
+// 글자를 띄우거나 기호를 끼워 넣은 우회("씨 발", "씨.발")도 잡는다. 다만 띄어 쓴
+// 한글을 무조건 이어 붙이면 "날씨 발표", "기존 내용"까지 걸리므로, 벌려 쓴 형태에는
+// 앞뒤 글자 조건(LEAD, BOUNDARY, NOT_COUNTER)을 추가로 건다.
+
+// 글자 사이에 끼워 넣는 문자: 공백·숫자·기호·낱모음·ㅋㅎ
+const GAP = '(?:[^가-힣ㄱ-ㅎa-zA-Z]|[ㅋㅎ])*'
+
+// 벌려 쓴 욕설의 첫 글자는 단어의 시작이어야 한다 (감탄사 바로 뒤는 예외: "아씨 발")
+const LEAD = '(?:(?<![가-힣0-9])|(?<=(?<![가-힣])(?:아|와|야|하|에이|진짜)))'
+
+// 벌려 쓴 형태가 평범한 단어의 앞부분과 겹칠 때("병 신청"): 뒤가 끊기거나 욕설식 어미여야 한다
+const BOUNDARY = '(?=$|[^가-힣]|놈|년|새[끼키]|아(?![가-힣])|야(?![가-힣])|럼|롬|같|들|이네|이야)'
+
+// "두 개 같이", "3개 년 계획"처럼 수량을 세는 '개'는 제외
+const NOT_COUNTER = '(?<!(?:[0-9몇]|(?<![가-힣])(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|여러))\\s*)'
+
+interface SpacedRule {
+  lead?: string
+  tail?: string
+}
+
+// 붙여 쓴 단어는 항상 감지하고, 벌려 쓴 형태는 rule 조건을 만족할 때 감지한다.
+// 초성이 섞인 단어(ㅅㅂ, ㅅ발 등)는 일상어와 겹치지 않으므로 조건 없이 감지한다.
+function ko(words: string[], { lead = '', tail = '' }: SpacedRule = {}): RegExp {
+  const hasInitial = (w: string) => /[ㄱ-ㅎ]/.test(w)
+  const tight = words.filter(w => !hasInitial(w))
+  const spaced = words.map(w => {
+    const body = [...w].join(GAP)
+    return hasInitial(w) ? body : lead + LEAD + body + tail
+  })
+  return new RegExp([...tight, ...spaced].join('|'), 'g')
+}
+
+// 영문: 붙여 쓴 형태(글자 반복 포함) 또는 모든 글자를 같은 구분자로 벌린 형태("f u c k")
+function en(letters: string[], { wholeWord = false } = {}): RegExp {
+  const tight = '\\b' + letters.map(l => `${l}+`).join('') + (wholeWord ? '\\b' : '')
+  const [first, second, ...rest] = letters
+  const spaced = `\\b${first}+(?<sep>[^a-z0-9]{1,3})${second}+`
+    + rest.map(l => `\\k<sep>${l}+`).join('') + '(?![a-z])'
+  return new RegExp(`${tight}|${spaced}`, 'gi')
+}
+
+const CURSE_PATTERNS: RegExp[] = [
+  // 씨발 계열
+  ko(['씨발', '시발', '씨바', '씨빨', '시바', '싯바', '씨팔', '시팔', '씨벌', '시벌', '시빨', '쓰발',
+      '쒸발', '쉬발', '슈발', '씌발', '싀발', '씨불놈', '씨부랄', '시부랄', '씨부럴', '시부럴'],
+     { tail: BOUNDARY }),
+  ko(['ㅅㅂ', 'ㅅ발', 'ㅆㅂ', 'ㅆ발', 'ㅅㅃ', 'ㅆㅃ', '씨ㅂ', '시ㅂ']),
+  // 씹 계열
+  ko(['씹새끼', '씹새', '씹놈', '씹년', '씹창', '십새끼', 'ㅆ새끼']),
+  new RegExp(`씹(?=${GAP}(?:같|할|어|고|는|은|지))`, 'g'),
+  // 개새끼 계열
+  ko(['개새끼', '개색기', '개색히', '개색끼', '개새키', '개쉐끼', '개세끼', '개자식', 'ㄱㅅㄲ', 'ㄳㄲ'],
+     { lead: NOT_COUNTER }),
+  ko(['개놈', '개년'], { lead: NOT_COUNTER, tail: BOUNDARY }),
+  ko(['새끼', '색끼', '색히', '새키', '쉐끼', '새꺄', 'ㅅㄲ'], { tail: BOUNDARY }),
+  // 병신·지랄
+  ko(['병신', '빙신', '븅신', '뵹신', '병쉰', '병싄', '븅딱'], { tail: BOUNDARY }),
+  ko(['ㅂㅅ', 'ㅄ']),
+  ko(['지랄', '지럴', '쥐랄', '즤랄', 'ㅈㄹ']),
+  // ㅈ같 계열: 좆·좃은 단독으로도 욕설. 좇은 "꿈을 좇다"가 있어 뒤 글자까지 확인한다.
+  new RegExp(
+    [
+      `(?:좆|좃)(?:${GAP}(?:같|잩))?`,
+      `(?:ㅈ|좇|졷|좉|줫|줮)${GAP}(?:같|갇|갓|깥|잩|잗|걑|가튼|가타|가트|망|밥|까|됐|됬|됨|돼)`,
+      '좋(?:같|잩)',
+      `${LEAD}존${GAP}(?:같|잩)`,
+    ].join('|'),
+    'g',
+  ),
+  new RegExp(`ㄱ${GAP}(?:같|잩|가튼)`, 'g'),
+  ko(['개같', '개갇', '개잩', '개가튼', '개소리'], { lead: NOT_COUNTER }),
+  ko(['헛소리']),
+  // 존나 계열
+  ko(['존나', '존내', '죤나', '줜나', '조낸', 'ㅈㄴ'], { tail: BOUNDARY }),
+  /졸라(?![매맸맨맬서대댔댄])/g, // "졸라매다", "졸라서"(조르다)는 제외
+  // "겁 나"는 "겁이 나다"라는 평범한 표현이라 공백은 허용하지 않고 기호 삽입만 잡는다
+  /겁[^가-힣ㄱ-ㅎa-zA-Z\s]*나/g,
+  // 미친 계열
+  ko(['미친년', '미친놈', '미친새끼', '미친넘', '미친뇬']),
+  ko(['미쳤', '미쳣', '미첬', '미치겠', '미치겟', 'ㅁㅊ']),
+  // 기타 한글
+  ko(['드럽', '더럽', '더러워', '더러운', '더러움', '드러워', 'ㄷㄹ']),
+  ko(['뒤져', '뒤지', '뒤질', '뒈져', '뒈질'], { tail: BOUNDARY }),
+  ko(['죽어', '죽이', '죽여'], { tail: BOUNDARY }),
+  ko(['때려치', '때려쳐', '때려쳤', '때려칠', '때려침']),
+  ko(['그만두', '그만둘', '그만둔', '그만둬', '그만뒀', '그만둠'], { tail: '(?!\\s*(?:개|번|명|가지|시))' }),
+  ko(['퇴사'], { tail: BOUNDARY }),
+  ko(['멍청이', '멍청', '멍충', '얼간이', '돌대가리', '찐따']),
+  ko(['바보', '천치', '등신'], { tail: BOUNDARY }),
+  // 영문
+  en(['f', '[u*]', 'c', 'k']),
+  /\bf(?:(?:ck|uk)(?:ing|er|ed)?\b|\*{2,}k)/gi,
+  en(['s', 'h', '[i1!*]', 't']),
+  en(['b', '[i1!*]', 't', 'c', 'h']),
+  en([...'bastard'], { wholeWord: true }),
+  /\ba+s+s+[\s._-]*h+o+l+e+\b/gi,
+  /\bmother\s*f/gi,
+  en([...'wtf'], { wholeWord: true }),
+  en([...'stfu'], { wholeWord: true }),
+  en([...'gtfo'], { wholeWord: true }),
+  en([...'ffs'], { wholeWord: true }),
+  en([...'damn'], { wholeWord: true }),
+  en([...'crap'], { wholeWord: true }),
+  en([...'idiot'], { wholeWord: true }),
+  en([...'moron'], { wholeWord: true }),
 ]
 
+// 보이지 않는 문자나 늘여 쓰기를 감지 전에 정리한다 (감지에만 쓰고 원문은 바꾸지 않음)
+function normalize(raw: string): string {
+  return raw
+    .normalize('NFC')
+    .replace(/[­​-‏⁠﻿]/g, '')
+    .replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0)) // 전각 → 반각
+    .replace(/([씨시])[이ㅣ]+(?=[발빨팔벌])/g, '$1') // 씨이이발 → 씨발
+    .replace(/조+[오온]*온나/g, '존나')               // 조온나 → 존나
+}
+
 export function curseLevel(raw: string): number {
-  return CURSE_PATTERNS.reduce((acc, p) => acc + (raw.match(p)?.length ?? 0), 0)
+  const text = normalize(raw)
+  return CURSE_PATTERNS.reduce((acc, p) => acc + (text.match(p)?.length ?? 0), 0)
 }
 
 // ─── 업무 문장 풀 ──────────────────────────────────────────────
